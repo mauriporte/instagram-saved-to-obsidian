@@ -6,6 +6,8 @@ Inputs (both optional, set in config.json → "links"):
     by you or anyone, is processed and answered in the chat with the idea's title. Needs a Beeper Desktop API token.
   - Karakeep bookmarks (karakeep.json next to config.json: {"url", "api_key"}): each bookmark's link, filed in the
     collection named by its Karakeep list (default as below); processed ones get the tag «insta-ideas».
+  - Nextcloud Talk rooms (talk.json next to config.json: {"url", "user", "app_password", "rooms": [token]}), e.g.
+    «Note to self»: like Beeper, every link posted there is processed and answered in the room.
 Per link: Instagram posts use the saved Instagram session; anything yt-dlp can download (YouTube, TikTok, X, …) is
 transcribed with Whisper plus a few frames; other pages (articles, GitHub) are read by Claude with WebFetch.
 Each link gives an idea note (same folder and format as ideas.py) and its own Home Assistant notification.
@@ -226,6 +228,40 @@ def from_beeper(st):
                 seen.append(m["id"]); del seen[:-500]; save_state(st)
 
 
+TALK = os.path.join(ideas.HERE, "talk.json")  # {url, user, app_password, rooms: [token]}: Nextcloud Talk chats, like Beeper
+
+
+def from_talk(st):
+    """Nextcloud Talk rooms (e.g. «Note to self») → idea notes, answered in the room like Beeper. Polled each cycle."""
+    if not os.path.exists(TALK):
+        return
+    k = json.load(open(TALK, encoding="utf-8"))
+    auth, H = (k["user"], k["app_password"]), {"OCS-APIRequest": "true", "Accept": "application/json"}
+    base = k["url"].rstrip("/") + "/ocs/v2.php/apps/spreed/api/v1/chat/"
+    for room in k.get("rooms", []):
+        last = st.setdefault("talk_last", {}).get(room)
+        if last is None:  # first run on this room: start from now, do not reprocess history
+            r = requests.get(base + room, auth=auth, headers=H, timeout=20, params={"lookIntoFuture": 0, "limit": 1})
+            r.raise_for_status()
+            st["talk_last"][room] = max([m["id"] for m in r.json()["ocs"]["data"]] or [0]); save_state(st); continue
+        r = requests.get(base + room, auth=auth, headers=H, timeout=20,
+                         params={"lookIntoFuture": 1, "lastKnownMessageId": last, "timeout": 0, "limit": 50})
+        if r.status_code == 304:  # nothing new
+            continue
+        r.raise_for_status()
+        for m in sorted(r.json()["ocs"]["data"], key=lambda m: m["id"]):
+            if not m.get("systemMessage"):
+                for u in LINK_RE.findall(m.get("message") or ""):
+                    try:
+                        t = handle(u, st, m.get("message"))
+                    except Busy:  # a scan has the Instagram session: leave this message for the next cycle
+                        log("[links] Instagram busy (scan running): Talk message postponed"); return
+                    if t:
+                        requests.post(base + room, auth=auth, headers=H, timeout=20,
+                                      json={"message": f"💡 Idea guardada: {t}", "replyTo": m["id"]})
+            st["talk_last"][room] = m["id"]; save_state(st)
+
+
 KARAKEEP = os.path.join(ideas.HERE, "karakeep.json")  # {url, api_key}: Karakeep bookmarks are a third input
 KK_TAG = "insta-ideas"  # added to each processed bookmark, so it shows in Karakeep
 
@@ -353,7 +389,7 @@ def main():
     if "--url" in sys.argv:
         print(handle(sys.argv[sys.argv.index("--url") + 1], st)); return
     while True:
-        for src in (from_ha, from_beeper, from_karakeep, lambda st: vault_sync.run()):
+        for src in (from_ha, from_beeper, from_talk, from_karakeep, lambda st: vault_sync.run()):
             try:
                 src(st)
             except Exception:
