@@ -4,6 +4,8 @@ Inputs (both optional, set in config.json → "links"):
   - a Home Assistant to-do list (e.g. todo.ideas_enlaces): add an item with a link; it is ticked when processed.
   - Beeper Desktop chats by title (e.g. a Telegram/WhatsApp group «Ideas» with only you): every link posted there,
     by you or anyone, is processed and answered in the chat with the idea's title. Needs a Beeper Desktop API token.
+  - Karakeep bookmarks (karakeep.json next to config.json: {"url", "api_key"}): each bookmark's link, filed in the
+    collection named by its Karakeep list (default as below); processed ones get the tag «insta-ideas».
 Per link: Instagram posts use the saved Instagram session; anything yt-dlp can download (YouTube, TikTok, X, …) is
 transcribed with Whisper plus a few frames; other pages (articles, GitHub) are read by Claude with WebFetch.
 Each link gives an idea note (same folder and format as ideas.py) and its own Home Assistant notification.
@@ -195,6 +197,66 @@ def from_beeper(st):
                 seen.append(m["id"]); del seen[:-500]; save_state(st)
 
 
+KARAKEEP = os.path.join(ideas.HERE, "karakeep.json")  # {url, api_key}: Karakeep bookmarks are a third input
+KK_TAG = "insta-ideas"  # added to each processed bookmark, so it shows in Karakeep
+
+
+def kk_bookmarks(get):
+    """Every bookmark, oldest first, each with "lists": the names of the Karakeep lists it is in."""
+    marks, cursor = [], None
+    while True:
+        j = get("bookmarks", params={"limit": 100, **({"cursor": cursor} if cursor else {})})
+        marks += j.get("bookmarks", [])
+        cursor = j.get("nextCursor")
+        if not cursor:
+            break
+    in_list = {}
+    for lst in get("lists").get("lists", []):
+        for b in get(f"lists/{lst['id']}/bookmarks", params={"limit": 100}).get("bookmarks", []):
+            in_list.setdefault(b["id"], []).append(lst["name"])
+    for b in marks:
+        b["lists"] = in_list.get(b["id"], [])
+    return sorted(marks, key=lambda b: b.get("createdAt") or "")
+
+
+def from_karakeep(st):
+    """Karakeep bookmarks → idea notes, like the to-do list. A bookmark in a list named like a collection («Planes»,
+    «Quotes»…) is filed there, else in COLLECTION. Only the link and the list names are used: titles, notes and
+    crawled page text are never passed on (house rule 13)."""
+    if not os.path.exists(KARAKEEP):
+        return
+    k = json.load(open(KARAKEEP, encoding="utf-8"))
+    base, H = k["url"].rstrip("/") + "/api/v1/", {"Authorization": "Bearer " + k["api_key"]}
+
+    def get(path, **kw):
+        r = requests.get(base + path, headers=H, timeout=30, **kw)
+        r.raise_for_status()
+        return r.json()
+
+    done = st.setdefault("karakeep_done", [])
+    for n, b in enumerate(b for b in kk_bookmarks(get) if b["id"] not in done):
+        if n >= int(CFG.get("karakeep_per_cycle", 3)):  # one cycle handles a few; the rest wait for the next
+            return
+        c = b.get("content") or {}
+        urls = [c["url"]] if c.get("type") == "link" and c.get("url") else LINK_RE.findall(c.get("text") or "")
+        titles = []
+        try:
+            titles = [t for t in (handle(u, st, " ".join(b["lists"])) for u in urls) if t]
+        except Busy:
+            log("[links] Instagram busy (scan running): bookmark postponed"); return
+        if not urls:
+            log("[links] karakeep: no link in bookmark", b["id"], "(", c.get("type"), ") - skipped")
+        failed = st.setdefault("karakeep_failed", {})
+        if any(u not in st["done"] for u in urls):  # a link failed: try again next cycle, set aside after MAX_TRIES
+            failed[b["id"]] = failed.get(b["id"], 0) + 1
+            if failed[b["id"]] < ideas.MAX_TRIES:
+                save_state(st); continue
+        done.append(b["id"]); save_state(st)
+        if titles:
+            requests.post(base + f"bookmarks/{b['id']}/tags", headers=H, timeout=30,
+                          json={"tags": [{"tagName": KK_TAG}]})
+
+
 def unsave_backlog():
     """Once a day, while processed posts are still saved, run one unsave batch (unsave_processed.py) when no scan runs."""
     mark = os.path.join(ideas.HERE, "unsave_backlog.json")
@@ -262,7 +324,7 @@ def main():
     if "--url" in sys.argv:
         print(handle(sys.argv[sys.argv.index("--url") + 1], st)); return
     while True:
-        for src in (from_ha, from_beeper, lambda st: vault_sync.run()):
+        for src in (from_ha, from_beeper, from_karakeep, lambda st: vault_sync.run()):
             try:
                 src(st)
             except Exception:

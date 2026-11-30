@@ -5,6 +5,7 @@ state.json
 links_state.json
 vault_sync_state.json
 _cookie.json
+karakeep.json
 *.log
 # runtime
 venv/

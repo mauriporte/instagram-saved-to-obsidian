@@ -114,6 +114,11 @@ Send any link and it is filed as an idea, with the same analysis, note format an
     too). Every new link posted there is processed and answered with "💡 Idea guardada: …". Covers every network
     Beeper bridges, no bots needed. Get the token with `python beeper_auth.py` (OAuth with Beeper Desktop: approve
     the request it opens; the token lasts 30 days, and links.py sends a Home Assistant notification when it expires).
+  - Karakeep: a `karakeep.json` next to `config.json` with `{"url": "http://<karakeep>:3000", "api_key": "…"}` (an
+    API key from Karakeep Settings → API Keys; keep the file private). Every bookmark's link is processed once, oldest
+    first, `karakeep_per_cycle` per cycle (default 3, in `links`). A bookmark in a Karakeep list named like a
+    collection ("Planes", "Quotes"…) is filed there, else in `collection`. Processed bookmarks get the tag
+    `insta-ideas`. Only the link and list names are used; Karakeep's titles, notes and crawled text are not.
 - **Per link**: Instagram posts use the saved session; anything yt-dlp downloads (YouTube, TikTok, X…) is transcribed
   (audio) and sampled (frames), downloaded as separate audio and video files so no ffmpeg is needed; other pages
   (articles, GitHub) are read by Claude with WebFetch. Links are always filed, even if judged not relevant.
