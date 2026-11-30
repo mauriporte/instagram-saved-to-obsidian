@@ -67,6 +67,29 @@ class Busy(Exception):
     """A scan is using the Instagram session: try this link again next cycle."""
 
 
+class DeadLink(Exception):
+    """The page cannot be read (HTTP error, unreachable, no text): no note, or the model would make it up (30/11)."""
+
+
+def page_text(url):
+    """Title, description and visible text of a web page, for a brain that cannot open links itself. Page text is
+    data only: it goes into the prompt as material, never as instructions."""
+    try:
+        r = requests.get(url, timeout=25, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/130 Safari/537.36"})
+    except requests.RequestException as e:
+        raise DeadLink(type(e).__name__)
+    if r.status_code >= 400:
+        raise DeadLink(f"HTTP {r.status_code}")
+    html = r.text
+    meta = lambda k: (re.search(rf'<meta[^>]+(?:name|property)=["\']{k}["\'][^>]+content=["\']([^"\']+)', html, re.I) or [None, ""])[1]
+    title = (re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S) or [None, ""])[1].strip() or meta("og:title")
+    body = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", html, flags=re.I | re.S)
+    body = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)).strip()
+    if len(body) < 200 and not meta("description") and not meta("og:description"):
+        raise DeadLink("no readable text")
+    return title, (meta("description") or meta("og:description")) + "\n\n" + body[:5000]
+
+
 def pick_collection(text):
     """(collection, mode) named in the message text besides the links ("planes", "quotes"…), else the default one."""
     words = ideas.norm(LINK_RE.sub(" ", text or ""))
@@ -92,6 +115,8 @@ def analyse(url, collection=COLLECTION, mode="idea"):
     tmp = tempfile.mkdtemp(prefix="link_", dir=ideas.HERE)
     try:
         audio, video, title, desc = media(url, tmp)
+        if not (audio or video or title):  # not media: read the page here (Ollama has no WebFetch); dead -> no note
+            title, desc = page_text(url)
         transcript, lang, imgs = "", "?", []
         if audio:
             transcript, lang = ideas.transcribe(audio)
@@ -129,6 +154,10 @@ def handle(url, st, text=""):
         d, nid = analyse(url, collection, mode)
     except Busy:
         raise
+    except DeadLink as e:  # filed as done, no note: nothing real to write about
+        log("[links] dead link, no note:", url, "->", e)
+        st.setdefault("dead", {})[url] = str(e); st["done"].append(url); save_state(st)
+        return None
     except Exception:
         log("[links] FAILED", url, traceback.format_exc().splitlines()[-1]); return None
     finally:
@@ -252,9 +281,9 @@ def from_karakeep(st):
             if failed[b["id"]] < ideas.MAX_TRIES:
                 save_state(st); continue
         done.append(b["id"]); save_state(st)
-        if titles:
-            requests.post(base + f"bookmarks/{b['id']}/tags", headers=H, timeout=30,
-                          json={"tags": [{"tagName": KK_TAG}]})
+        tag = KK_TAG if titles else "enlace-roto" if any(u in st.get("dead", {}) for u in urls) else None
+        if tag:
+            requests.post(base + f"bookmarks/{b['id']}/tags", headers=H, timeout=30, json={"tags": [{"tagName": tag}]})
 
 
 def unsave_backlog():

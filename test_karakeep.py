@@ -49,3 +49,29 @@ assert "b4" in st["karakeep_done"] and len(calls) == 5, (st, calls)
 links.from_karakeep(st)
 assert len(calls) == 5                                          # nothing left: no more calls
 print("karakeep ok")
+
+# dead links: no note, done, tagged «enlace-roto» in Karakeep
+class P:
+    def __init__(self, code, text=""): self.status_code, self.text = code, text
+links.requests.get = lambda url, **kw: P(404)
+try:
+    links.page_text("https://gone.example/"); raise AssertionError("404 must be a DeadLink")
+except links.DeadLink as e:
+    assert str(e) == "HTTP 404"
+links.requests.get = lambda url, **kw: P(200, "<html><head><title>Hi</title><script>x()</script></head><body></body></html>")
+try:
+    links.page_text("https://empty.example/"); raise AssertionError("empty page must be a DeadLink")
+except links.DeadLink as e:
+    assert str(e) == "no readable text"
+links.requests.get = lambda url, **kw: P(200, "<title>Real</title><meta name=\"description\" content=\"About it\"><p>" + "word " * 60 + "</p>")
+t, d = links.page_text("https://ok.example/")
+assert t == "Real" and d.startswith("About it") and "word" in d, (t, d[:40])
+
+import importlib
+real = importlib.reload(links)  # the real handle(), with analyse() raising DeadLink
+real.save_state = lambda st: None
+real.analyse = lambda url, c, m: (_ for _ in ()).throw(real.DeadLink("HTTP 404"))
+st = {"done": []}
+assert real.handle("https://gone.example/", st) is None
+assert st["done"] == ["https://gone.example/"] and st["dead"] == {"https://gone.example/": "HTTP 404"}
+print("dead links ok")
