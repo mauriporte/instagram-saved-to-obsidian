@@ -507,6 +507,14 @@ def sync(cl, state):
 
 def download(cl, it, folder, kind=None):
     """Local files (videos/photos) for the item. Read-only GETs."""
+    old, cl.read_timeout = cl.read_timeout, 120  # instagrapi reads with 25 s: big reels from a slow CDN timed out (14/12)
+    try:
+        return _download(cl, it, folder, kind)
+    finally:
+        cl.read_timeout = old
+
+
+def _download(cl, it, folder, kind=None):
     pk, kind = int(it["pk"]), kind or it["type"]
     try:
         if kind == 2:
@@ -526,23 +534,36 @@ def download(cl, it, folder, kind=None):
 
 # ---------- understanding ----------
 _whisper = None
+_whisper_cpu = False  # set after a GPU OOM: the rest of this scan stays on CPU instead of retrying the GPU per post
 
 
 def transcribe(path):
-    global _whisper
+    global _whisper, _whisper_cpu
     import av
     with av.open(path) as c:  # silent videos (no audio stream) made faster-whisper raise IndexError
         if not c.streams.audio:
             return "", "?"
     from faster_whisper import WhisperModel
+    if _whisper is None and _whisper_cpu:
+        _whisper = WhisperModel("small", device="cpu", compute_type="int8")
     if _whisper is None:
         try:
             _whisper = WhisperModel("small", device="cuda", compute_type="float16")
         except Exception as e:
             log("Whisper GPU unavailable, using CPU:", e)
             _whisper = WhisperModel("small", device="cpu", compute_type="int8")
-    segs, info = _whisper.transcribe(path, vad_filter=True)
-    return " ".join(s.text.strip() for s in segs).strip(), info.language
+    try:
+        segs, info = _whisper.transcribe(path, vad_filter=True)
+        text = " ".join(s.text.strip() for s in segs).strip()  # segments are lazy: CUDA errors surface here
+    except RuntimeError as e:  # Ollama holds the VRAM: the GPU model loads but transcribing runs out of memory
+        if _whisper.model.device != "cuda":
+            raise
+        log("Whisper GPU unavailable, using CPU for the rest of this scan:", e)
+        _whisper_cpu = True
+        _whisper = WhisperModel("small", device="cpu", compute_type="int8")
+        segs, info = _whisper.transcribe(path, vad_filter=True)
+        text = " ".join(s.text.strip() for s in segs).strip()
+    return text, info.language
 
 
 def frames(video, folder, n=4):
@@ -635,7 +656,8 @@ def think(prompt, workdir, imgs=(), hint="", job="insta-ideas"):
         except Exception as e:
             log("Claude unavailable -> Ollama:", str(e).replace("failed", "error"))  # pc_helper counts "failed" lines as lost posts
     global _whisper
-    _whisper = None  # free VRAM for the LLM
+    if _whisper is not None and _whisper.model.device == "cuda":
+        _whisper = None  # free VRAM for the LLM (a CPU model stays loaded)
     return ask_ollama(prompt.replace(hint, "Frames are attached as images.") if hint else prompt, list(imgs)[:4]), "ollama"
 
 
@@ -1063,6 +1085,7 @@ def scan():
     for n, (name, mode, it) in enumerate(queue):
         if n and amigable():
             time.sleep(random.uniform(10, 20))  # one post at a time, with a human-sized break between them
+        wait_learning_window()
         progress(f"{round(100 * n / len(queue))} % ({n}/{len(queue)})", n, len(queue))
         d = process(cl, name, mode, it, done)
         if not d and it["pk"] not in done:  # failed (not just "not relevant"): count it
@@ -1079,6 +1102,24 @@ def scan():
               open(LAST_SCAN, "w", encoding="utf-8"), ensure_ascii=False)
     if CONTINUOUS and not ok:  # backlog done, or only posts that keep failing: stop instead of looping all night
         stop_continuous("nada pendiente" if not queue else f"{len(queue)} pendientes fallan siempre")
+
+
+def learning_window(now=None):
+    """02:45-03:30: the nightly Ollama learner owns .30's GPU; no scan, transcription or model call starts then."""
+    t = (now or dt.datetime.now()).time()
+    return dt.time(2, 45) <= t < dt.time(3, 30)
+
+
+assert learning_window(dt.datetime(2026, 1, 1, 2, 45)) and not learning_window(dt.datetime(2026, 1, 1, 3, 30))
+
+
+def wait_learning_window():
+    """A run in progress pauses between posts until the window ends."""
+    if learning_window():
+        log("learning window 02:45-03:30: paused until 03:30")
+        progress("En pausa hasta las 03:30 (aprendizaje)")
+        while learning_window():
+            time.sleep(30)
 
 
 def stop_continuous(why):

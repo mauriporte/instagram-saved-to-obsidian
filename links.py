@@ -361,7 +361,7 @@ def start_scan(*args):
 def scan_button(st):
     """Starts ideas.py when the Home Assistant scan button ("scan_button") was pressed and no scan is running."""
     ent = ideas.CFG.get("scan_button")
-    if not ent or not ideas.HA:
+    if not ent or not ideas.HA or ideas.learning_window():  # presses and Continuo wait until 03:30
         return
     r = ha("GET", f"states/{ent}")
     pressed = r.json().get("state") if r.ok else None
@@ -389,7 +389,8 @@ def main():
     if "--url" in sys.argv:
         print(handle(sys.argv[sys.argv.index("--url") + 1], st)); return
     while True:
-        for src in (from_ha, from_beeper, from_talk, from_karakeep, lambda st: vault_sync.run()):
+        busy = ideas.learning_window()  # links wait (unread) until 03:30: handling them calls the models
+        for src in ((lambda st: vault_sync.run()),) if busy else (from_ha, from_beeper, from_talk, from_karakeep, lambda st: vault_sync.run()):
             try:
                 src(st)
             except Exception:
