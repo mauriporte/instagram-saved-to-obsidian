@@ -739,11 +739,67 @@ def gpu_ready(model, ctx):
     return False
 
 
+NINE = CFG.get("nine_mode_url")  # the house's "9B mode": frees the GPU (4B, Whisper, Piper) for a bigger model
+_nine = [False]
+
+
+def nine(on):
+    """9B mode on/off for this scan; True only on HTTP 200 (on: answered once the GPU is free)."""
+    try:
+        r = requests.post(f"{NINE}/9b/{'on' if on else 'off'}", params={"caller": "insta-ideas"}, timeout=120)
+        if r.status_code != 200:
+            log(f"9B mode {'on' if on else 'off'}: HTTP {r.status_code}")
+        return r.status_code == 200
+    except Exception as e:
+        log(f"9B mode {'on' if on else 'off'} error:", type(e).__name__)
+        return False
+
+
+def nine_end():
+    """Back to normal: unload whatever bigger model is loaded, then 9B mode off. Safe to call any time."""
+    if not _nine[0]:
+        return
+    try:
+        for name in ollama_ps():
+            if name != SHARED_4B:
+                unload(name)
+    except Exception:
+        pass
+    nine(False)
+    _nine[0] = False
+
+
+def wait_nine_free():
+    """Another job holds 9B mode (e.g. the Herald's early write): loading the 4B now would squeeze its 9B onto the CPU.
+    Wait for it (up to 60 min, then go ahead: the house's lock clears itself after 2 h anyway)."""
+    if not NINE:
+        return
+    for i in range(120):
+        try:
+            st = requests.get(f"{NINE}/9b/status", timeout=10).json()
+        except Exception:
+            return
+        if not st.get("lock") or st.get("by") == "insta-ideas":
+            return
+        if i == 0:
+            log(f"9B mode held by {st.get('by')}: waiting before using {SHARED_4B}")
+            progress(f"En espera: el 9B está trabajando ({st.get('by')})")
+        time.sleep(30)
+
+
 def ask_ollama(prompt, images, model=None):
     model = model or note_model()
     ctx = int(CFG.get("big_num_ctx", 4096))
+    if model != SHARED_4B and NINE and not _nine[0]:
+        _nine[0] = nine(True)
+        if not _nine[0]:
+            log(f"9B mode unavailable: this post uses {SHARED_4B}")
+            model = SHARED_4B
     if model != SHARED_4B and not gpu_ready(model, ctx):
         model = SHARED_4B
+    if model == SHARED_4B:
+        nine_end()  # window over, selector changed or the model didn't fit: give the GPU back first
+        wait_nine_free()
     log("Ollama model:", model)
     body = {"model": model, "prompt": prompt, "stream": False, "think": False, "format": "json"}
     if model != SHARED_4B:
@@ -1138,6 +1194,7 @@ def main():
                   open(LAST_SCAN, "w", encoding="utf-8"))
         raise
     finally:
+        nine_end()  # never leave 9B mode on after a scan, even a failed one
         progress("Inactivo", running=False)
         lock.close()
 
