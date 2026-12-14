@@ -425,6 +425,43 @@ def amigable():
     return AMIGABLE
 
 
+# config "session_renew": {"where": "where to run it", "command": "..."}; default = import_session.py in this folder
+RENEW = CFG.get("session_renew") or {}
+SESSION_HELP = f"""La sesión de Instagram ha caducado: los guardados no se escanean hasta renovarla.
+
+1. En instagram.com (navegador con la sesión iniciada): DevTools → Application → Cookies → https://www.instagram.com → copia el valor de `sessionid`.
+2. {RENEW.get("where", "En esta carpeta")}:
+
+```
+{RENEW.get("command", "python import_session.py")}
+```
+
+3. Pega el valor (no se ve al pegar) y pulsa Enter. Después vuelve a escanear."""
+
+
+def session_state(ok):
+    """sensor.insta_ideas_sesion (ok / caducada) in HA; a working session also clears the renewal notification."""
+    if DRY or not HA:
+        return
+    h = {"Authorization": "Bearer " + ha_token()}
+    try:
+        requests.post(f"{HA}/api/states/sensor.insta_ideas_sesion", timeout=20, headers=h, json={
+            "state": "ok" if ok else "caducada",
+            "attributes": {"friendly_name": "Insta Ideas: sesión de Instagram", "icon": "mdi:instagram" if ok else "mdi:account-alert",
+                           "checked": dt.datetime.now().isoformat(timespec="seconds")}})
+        if ok:
+            requests.post(f"{HA}/api/services/persistent_notification/dismiss", timeout=20, headers=h,
+                          json={"notification_id": "insta_ideas_session"})
+    except Exception as e:
+        log("session sensor error:", type(e).__name__, e)
+
+
+def session_expired():
+    session_state(False)
+    notify("⚠️ Instagram guardados: renovar sesión", SESSION_HELP, "insta_ideas_session")
+    raise SystemExit("session expired")
+
+
 def client():
     from instagrapi import Client
     cl = Client()
@@ -442,6 +479,8 @@ def sync(cl, state):
     from instagrapi.exceptions import LoginRequired
     try:
         cols = cl.collections()
+        if not cols:  # a logged-out session lists no collections at all (instagrapi returns [], not an error)
+            raise LoginRequired("no collections returned")
         by_name = {norm(c.name): c.id for c in cols}
         state["ig_collections"] = {c.name.strip(): c.media_count for c in cols if c.name.strip() != "All posts"}  # every IG collection, for HA
         week = state.get("full_sync", "") < (dt.date.today() - dt.timedelta(days=7)).isoformat()
@@ -461,9 +500,9 @@ def sync(cl, state):
         if week and not ONLY:
             state["full_sync"] = dt.date.today().isoformat()
     except LoginRequired:
-        notify("⚠️ Instagram guardados", "La sesión de Instagram ha caducado. Hay que renovarla (pídeselo a Claude).", "insta_ideas_session")
-        raise SystemExit("session expired")
+        session_expired()
     cl.dump_settings(SESSION)  # keep refreshed cookies
+    session_state(True)
 
 
 def download(cl, it, folder, kind=None):
@@ -936,8 +975,7 @@ def process(cl, collection, mode, it, done):
         return d
     except Exception as e:
         if type(e).__name__ in ("LoginRequired", "ChallengeRequired"):  # session expired: stop the scan, don't blame the post
-            notify("⚠️ Instagram guardados", "La sesión de Instagram ha caducado. Hay que renovarla (pídeselo a Claude).", "insta_ideas_session")
-            raise SystemExit("session expired")
+            session_expired()
         log(f"[{collection}] FAILED {post_url}", traceback.format_exc().splitlines()[-1])
         return None
     finally:
@@ -959,8 +997,7 @@ def unsave(cl, it):
         return True
     except Exception as e:
         if type(e).__name__ in ("LoginRequired", "ChallengeRequired"):
-            notify("⚠️ Instagram guardados", "La sesión de Instagram ha caducado. Hay que renovarla (pídeselo a Claude).", "insta_ideas_session")
-            raise SystemExit("session expired")
+            session_expired()
         log(f"unsave FAILED {it['code']}: {type(e).__name__}")  # stays saved; the note is already written
         return False
 

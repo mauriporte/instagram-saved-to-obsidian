@@ -70,5 +70,9 @@
   },
   "ideas_todo": "todo.ideas",
   "brain": "claude",
-  "learner_dir": null
+  "learner_dir": null,
+  "session_renew": {
+    "where": "En el servidor, en esta carpeta",
+    "command": "python import_session.py"
+  }
 }
