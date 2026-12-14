@@ -89,6 +89,10 @@ Then schedule it daily (Windows Task Scheduler, cron, …): `python ideas.py`.
 | `order` | `"oldest"` (default) or `"newest"`: which saves go first. `--oldest-first` / `--newest-first` override it for one run. |
 | `scan_button` | Optional Home Assistant `input_button`: pressing it makes `links.py` start a scan (if none is running). Progress is published as `sensor.insta_ideas_escaneo`. |
 | `continuous_switch` | Optional Home Assistant `input_boolean`: while on, `links.py` starts a new scan as soon as the last one ends (reusing an Instagram sync less than 6 h old); it turns itself off when a scan completes nothing. |
+| `auto_scan_minutes` | Optional: `links.py` starts a normal scan (Instagram sync + new posts) this often, so saves never pile up. The first one comes one interval after start. |
+| `model_entity` | Optional Home Assistant `input_select` with the Ollama model for the notes, read before every post (default: `ollama.model`). `qwen3.5:4b` is called without its own `num_ctx`, so it shares the runner other apps already loaded. |
+| `big_from_entity`, `big_to_entity` | Optional `input_datetime` helpers (time only): a selected model with `9b` in its name is only used inside this window (default 04:00-06:00); outside it the notes use `qwen3.5:4b`. |
+| `big_num_ctx` | Context for any model other than `qwen3.5:4b` (default 4096). Before each such call the 4B is unloaded and the model must sit fully in VRAM (`/api/ps`: `size_vram` = `size`), or the post uses the 4B instead: nothing of the LLM runs on the CPU. |
 | `collection_entity` | Optional Home Assistant `input_select`: 1st option = all collections (in priority order), the others = one collection name each; scans then sync and process only that collection. `--only NAME` overrides it. |
 | `order_entity` | Optional Home Assistant `input_select` that overrides `order`: its 1st option means oldest first, its 2nd newest first. |
 | `home_assistant`, `ollama` | URLs, token variable and fallback model. |

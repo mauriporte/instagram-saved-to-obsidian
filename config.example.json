@@ -21,6 +21,11 @@
   "scan_button": null,
   "collection_entity": null,
   "continuous_switch": null,
+  "auto_scan_minutes": null,
+  "model_entity": null,
+  "big_from_entity": null,
+  "big_to_entity": null,
+  "big_num_ctx": 4096,
   "profile": "About Alex: software developer. Homelab: Home Assistant on a mini-PC, a NAS with Jellyfin, a Windows PC with a GPU running Ollama. Prefers self-hosted, free tools.",
   "collections": [
     [

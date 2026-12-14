@@ -534,7 +534,7 @@ def _download(cl, it, folder, kind=None):
 
 # ---------- understanding ----------
 _whisper = None
-_whisper_cpu = False  # set after a GPU OOM: the rest of this scan stays on CPU instead of retrying the GPU per post
+_whisper_cpu = False  # Mau 14/12: GPU first; after a GPU OOM the rest of this scan stays on CPU (LLMs are never unloaded for Whisper)
 
 
 def transcribe(path):
@@ -661,15 +661,103 @@ def think(prompt, workdir, imgs=(), hint="", job="insta-ideas"):
     return ask_ollama(prompt.replace(hint, "Frames are attached as images.") if hint else prompt, list(imgs)[:4]), "ollama"
 
 
-def ask_ollama(prompt, images):
-    body = {"model": OLLAMA_MODEL, "prompt": prompt, "stream": False, "think": False, "format": "json",
-            "options": {"num_ctx": 8192}}
+SHARED_4B = "qwen3.5:4b"  # Luna/Hermes/house share this runner: call it with its built-in num_ctx so it is never reloaded
+
+
+def ha_state(ent):
+    """State of an HA entity, or None if missing, unknown/unavailable, unreadable or a dry run."""
+    if DRY or not (HA and ent):
+        return None
+    try:
+        r = requests.get(f"{HA}/api/states/{ent}", headers={"Authorization": "Bearer " + ha_token()}, timeout=20)
+        st = r.json().get("state") if r.ok else None
+        return None if st in (None, "", "unknown", "unavailable") else st
+    except Exception:
+        return None
+
+
+def in_window(t, start, end):
+    """start/end "HH:MM[:SS]"; a window across midnight (22:00-02:00) works too."""
+    s, e = dt.time.fromisoformat(start), dt.time.fromisoformat(end)
+    return s <= t < e if s <= e else (t >= s or t < e)
+
+
+assert in_window(dt.time(4), "04:00:00", "06:00") and not in_window(dt.time(6), "04:00", "06:00") and in_window(dt.time(1), "22:00", "02:00")
+
+
+def note_model(now=None):
+    """HA «Insta Ideas: modelo», read for every post. A 9B runs only inside the HA 9B window; outside it the shared 4B."""
+    m = ha_state(CFG.get("model_entity")) or OLLAMA_MODEL
+    if "9b" not in m.lower():
+        return m
+    try:
+        ok = in_window((now or dt.datetime.now()).time(), ha_state(CFG.get("big_from_entity")) or "04:00:00",
+                       ha_state(CFG.get("big_to_entity")) or "06:00:00")
+    except ValueError:
+        ok = False
+    return m if ok else SHARED_4B
+
+
+def ollama_ps():
+    return {x["name"]: x for x in requests.get(f"{OLLAMA}/api/ps", timeout=20).json().get("models", [])}
+
+
+def unload(model):
+    try:
+        requests.post(f"{OLLAMA}/api/generate", json={"model": model, "keep_alive": 0}, timeout=60)
+    except Exception:
+        pass
+
+
+def in_vram(model):
+    """True only if /api/ps shows all of the loaded model in VRAM (Mau 14/12: nothing of the 4B/9B on the CPU)."""
+    m = ollama_ps().get(model)
+    if m:
+        log(f"{model}: {m['size_vram'] / 1e9:.1f} of {m['size'] / 1e9:.1f} GB in VRAM")
+    return bool(m) and m["size_vram"] >= m["size"]
+
+
+def gpu_ready(model, ctx):
+    """Before every call to a model other than the shared 4B: unload the 4B and wait until it is gone (still there
+    after 30 s = Luna/Hermes are using it), then load the model and check it is fully in VRAM. False = use the 4B."""
+    try:
+        unload(SHARED_4B)
+        for _ in range(15):
+            if SHARED_4B not in ollama_ps():
+                break
+            time.sleep(2)
+        else:
+            log(f"{SHARED_4B} is busy (Luna/Hermes): this post uses it instead of {model}")
+            return False
+        requests.post(f"{OLLAMA}/api/generate", json={"model": model, "options": {"num_ctx": ctx}}, timeout=600).raise_for_status()
+        if in_vram(model):
+            return True
+    except Exception as e:
+        log(f"{model} GPU check error:", type(e).__name__, e)
+    log(f"{model} doesn't fit fully in VRAM: this post uses {SHARED_4B}")
+    unload(model)
+    return False
+
+
+def ask_ollama(prompt, images, model=None):
+    model = model or note_model()
+    ctx = int(CFG.get("big_num_ctx", 4096))
+    if model != SHARED_4B and not gpu_ready(model, ctx):
+        model = SHARED_4B
+    log("Ollama model:", model)
+    body = {"model": model, "prompt": prompt, "stream": False, "think": False, "format": "json"}
+    if model != SHARED_4B:
+        body["options"] = {"num_ctx": ctx}  # the context gpu_ready() just checked fits fully in VRAM
     if images:
         body["images"] = [base64.b64encode(open(p, "rb").read()).decode() for p in images]
     r = requests.post(f"{OLLAMA}/api/generate", json=body, timeout=900)
     if r.status_code != 200 and images:  # model without vision: retry text-only
         body.pop("images"); r = requests.post(f"{OLLAMA}/api/generate", json=body, timeout=900)
     r.raise_for_status()
+    if model != SHARED_4B and not in_vram(model):  # something squeezed it onto the CPU during the call: redo on the 4B
+        log(f"{model} spilled to the CPU during the call: redoing this post with {SHARED_4B}")
+        unload(model)
+        return ask_ollama(prompt, images, SHARED_4B)
     return parse_json(r.json()["response"])
 
 
