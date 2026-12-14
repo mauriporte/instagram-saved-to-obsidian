@@ -534,7 +534,7 @@ def _download(cl, it, folder, kind=None):
 
 # ---------- understanding ----------
 _whisper = None
-_whisper_cpu = False  # Mau 14/12: GPU first; after a GPU OOM the rest of this scan stays on CPU (LLMs are never unloaded for Whisper)
+_whisper_cpu = False  # GPU first; after a GPU OOM the rest of this scan stays on CPU (LLMs are never unloaded for Whisper)
 
 
 def transcribe(path):
@@ -661,7 +661,7 @@ def think(prompt, workdir, imgs=(), hint="", job="insta-ideas"):
     return ask_ollama(prompt.replace(hint, "Frames are attached as images.") if hint else prompt, list(imgs)[:4]), "ollama"
 
 
-SHARED_4B = "qwen3.5:4b"  # Luna/Hermes/house share this runner: call it with its built-in num_ctx so it is never reloaded
+SHARED_4B = "qwen3.5:4b"  # other apps share this runner: call it with its built-in num_ctx so it is never reloaded
 
 
 def ha_state(ent):
@@ -710,7 +710,7 @@ def unload(model):
 
 
 def in_vram(model):
-    """True only if /api/ps shows all of the loaded model in VRAM (Mau 14/12: nothing of the 4B/9B on the CPU)."""
+    """True only if /api/ps shows all of the loaded model in VRAM (nothing of the 4B/9B on the CPU)."""
     m = ollama_ps().get(model)
     if m:
         log(f"{model}: {m['size_vram'] / 1e9:.1f} of {m['size'] / 1e9:.1f} GB in VRAM")
@@ -719,7 +719,7 @@ def in_vram(model):
 
 def gpu_ready(model, ctx):
     """Before every call to a model other than the shared 4B: unload the 4B and wait until it is gone (still there
-    after 30 s = Luna/Hermes are using it), then load the model and check it is fully in VRAM. False = use the 4B."""
+    after 30 s = another app is using it), then load the model and check it is fully in VRAM. False = use the 4B."""
     try:
         unload(SHARED_4B)
         for _ in range(15):
@@ -727,7 +727,7 @@ def gpu_ready(model, ctx):
                 break
             time.sleep(2)
         else:
-            log(f"{SHARED_4B} is busy (Luna/Hermes): this post uses it instead of {model}")
+            log(f"{SHARED_4B} is busy (another app): this post uses it instead of {model}")
             return False
         requests.post(f"{OLLAMA}/api/generate", json={"model": model, "options": {"num_ctx": ctx}}, timeout=600).raise_for_status()
         if in_vram(model):
