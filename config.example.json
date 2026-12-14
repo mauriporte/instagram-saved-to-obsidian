@@ -26,6 +26,8 @@
   "big_from_entity": null,
   "big_to_entity": null,
   "big_num_ctx": 4096,
+  "house_job_secret": null,
+  "house_job_host": null,
   "profile": "About Alex: software developer. Homelab: Home Assistant on a mini-PC, a NAS with Jellyfin, a Windows PC with a GPU running Ollama. Prefers self-hosted, free tools.",
   "collections": [
     [

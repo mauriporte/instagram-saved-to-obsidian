@@ -1113,6 +1113,18 @@ def unsave(cl, it):
 
 
 # ---------- main ----------
+def house_job(ok):
+    """Optional House Timeline report: config "house_job_secret" = a file holding an HA webhook ID. The scan runs all day,
+    so only a failed scan is reported ("interval"). Never logs the ID, never fails the scan."""
+    try:
+        hook = open(CFG["house_job_secret"], encoding="utf-8").read().strip()
+        requests.post(f"{HA}/api/webhook/{hook}", timeout=5, json={
+            "job": CFG.get("house_job_id", "insta-scan"), "phase": "end", "rc": 0 if ok else 1, "result": "success" if ok else "failed",
+            "host": CFG.get("house_job_host", "?"), "ts": int(time.time()), "interval": True})
+    except Exception:
+        pass
+
+
 def main():
     lock = scan_lock()
     if not lock:
@@ -1121,6 +1133,7 @@ def main():
         scan()
     except Exception:
         log("scan FAILED", traceback.format_exc().splitlines()[-1])
+        house_job(False)
         json.dump({"last_scan": dt.datetime.now().isoformat(timespec="minutes"), "last_result": "error"},
                   open(LAST_SCAN, "w", encoding="utf-8"))
         raise

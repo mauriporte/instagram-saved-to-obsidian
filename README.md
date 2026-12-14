@@ -93,6 +93,7 @@ Then schedule it daily (Windows Task Scheduler, cron, …): `python ideas.py`.
 | `model_entity` | Optional Home Assistant `input_select` with the Ollama model for the notes, read before every post (default: `ollama.model`). `qwen3.5:4b` is called without its own `num_ctx`, so it shares the runner other apps already loaded. |
 | `big_from_entity`, `big_to_entity` | Optional `input_datetime` helpers (time only): a selected model with `9b` in its name is only used inside this window (default 04:00-06:00); outside it the notes use `qwen3.5:4b`. |
 | `big_num_ctx` | Context for any model other than `qwen3.5:4b` (default 4096). Before each such call the 4B is unloaded and the model must sit fully in VRAM (`/api/ps`: `size_vram` = `size`), or the post uses the 4B instead: nothing of the LLM runs on the CPU. |
+| `house_job_secret`, `house_job_host` | Optional: a file holding a Home Assistant webhook ID. A failed scan is posted there (`job` `insta-scan`, `phase` `end`, `rc` 1, `interval` true) for a jobs timeline. One try, 5 s, never fails the scan. |
 | `collection_entity` | Optional Home Assistant `input_select`: 1st option = all collections (in priority order), the others = one collection name each; scans then sync and process only that collection. `--only NAME` overrides it. |
 | `order_entity` | Optional Home Assistant `input_select` that overrides `order`: its 1st option means oldest first, its 2nd newest first. |
 | `home_assistant`, `ollama` | URLs, token variable and fallback model. |
