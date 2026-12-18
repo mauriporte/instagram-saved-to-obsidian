@@ -1113,8 +1113,8 @@ def process(cl, collection, mode, it, done):
             d = ensure_event_date(d, prompt, tmp, brain)
         if mode == "odd":
             d["transcript"] = transcript.strip()  # the speech goes into the note as is
-        done.add(it["pk"])
         if MODES[mode].get("skip_irrelevant") and not d.get("relevant", True):
+            done.add(it["pk"])
             log(f"[{collection}] not relevant, skipped: {post_url} | {d.get('one_liner')}")
             return None
         if not d.get("title"):
@@ -1129,6 +1129,7 @@ def process(cl, collection, mode, it, done):
             except Exception as e:
                 log("spotify follow failed:", type(e).__name__, e)
         note = write_note(mode, collection, d, post_url, brain, dt.date.today(), pics)
+        done.add(it["pk"])  # only once the note exists: a crash before this counts as a failure and is retried
         log(f"[{collection}] {d['title']} | {brain} | {note}")
         add_to_calendar(collection, d, post_url, it["pk"])
         return d
