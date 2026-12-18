@@ -311,6 +311,15 @@ def progress(text, done=0, total=0, running=True):
         log("scan sensor error:", type(e).__name__)
 
 
+def field_text(v) -> str:
+    """A note field as text: small models sometimes answer a field with a list or an object instead of a string."""
+    if isinstance(v, dict):
+        v = "; ".join(f"{k}: {field_text(x)}" for k, x in v.items())
+    elif isinstance(v, (list, tuple)):
+        v = ", ".join(field_text(x) for x in v)
+    return str(v or "").strip()
+
+
 def notify(title, message, nid):
     if DRY or not HA:
         log("[notify]" if HA else "[no Home Assistant configured]", title, "|", message.replace("\n", " / ")); return
@@ -355,7 +364,7 @@ def add_to_calendar(collection, d, post_url, key):
     added = json.load(open(CALENDAR_LOG, encoding="utf-8")) if os.path.exists(CALENDAR_LOG) else []
     if str(key) in added:
         return
-    g = lambda k: (d.get(k) or "").strip()
+    g = lambda k: field_text(d.get(k))
     desc = "\n".join(x for x in (g("one_liner"), g("when"), g("price") and f"Precio: {g('price')}",
                                  g("maps") and f"Maps: {g('maps')}", g("url") and f"Web: {g('url')}", f"Post: {post_url}") if x)
     event = {"entity_id": CALENDAR["entity"], "summary": d["title"], "description": desc, "location": g("where"), **times}
@@ -835,7 +844,7 @@ def lst(items):
 
 
 def body_for(mode, d, post_url, pics=()):
-    g = lambda k: (d.get(k) or "").strip()
+    g = lambda k: field_text(d.get(k))
     post = f"[{'Abrir en Instagram' if 'instagram.com' in post_url else post_url}]({post_url})"  # clickable in Notes
     warn = f"> [!warning] Idea incompleta: {d['incomplete']}\n\n" if d.get("incomplete") else ""
     head = f"# {d['title']}\n\n- [ ] Completada\n\n{warn}> {g('one_liner')}\n\n" + "".join(f"![[{p}|500]]\n" for p in pics) + ("\n" if pics else "")  # ticking the box marks the idea complete (vault_sync)
@@ -1290,7 +1299,7 @@ def stop_continuous(why):
 
 
 def notify_item(mode, d, pk):
-    g = lambda k: (d.get(k) or "").strip()
+    g = lambda k: field_text(d.get(k))
     parts = [g("one_liner")]
     if mode == "idea":
         parts += [f"**Claude:** {g('claude')}" if g("claude") else "", f"**HA:** {g('ha')}" if g("ha") else "",
