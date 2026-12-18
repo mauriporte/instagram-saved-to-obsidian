@@ -348,7 +348,6 @@ def heartbeat(st):
         log("[links] heartbeat error:", type(e).__name__)
 
 
-AUTO_FROM = [time.time()]  # the first auto scan comes one interval after start, not at every restart
 LAST_START = [0.0]  # the new scan takes a few seconds to take its lock; don't start another meanwhile
 
 
@@ -380,12 +379,6 @@ def scan_button(st):
             log("[links] continuous mode: starting the next scan")
             start_scan("--continuous")
             return
-    every = ideas.CFG.get("auto_scan_minutes")  # no backlog: a normal scan (Instagram sync + new posts) this often
-    if every and time.time() - max(LAST_START[0], AUTO_FROM[0]) > every * 60 and not ideas.scan_running():
-        AUTO_FROM[0] = time.time()
-        log(f"[links] auto scan (every {every} min): starting ideas.py")
-        start_scan()
-        return
     s = ha("GET", f"states/{ideas.SCAN_SENSOR}")  # missing after an HA restart, or stale after a crashed scan
     if (s.status_code == 404 or (s.ok and s.json()["attributes"].get("running"))) and not ideas.scan_running():
         ideas.progress("Inactivo", running=False)
