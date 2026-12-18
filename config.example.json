@@ -23,8 +23,6 @@
   "continuous_switch": null,
   "auto_scan_minutes": null,
   "model_entity": null,
-  "big_from_entity": null,
-  "big_to_entity": null,
   "big_num_ctx": 4096,
   "house_job_secret": null,
   "house_job_host": null,

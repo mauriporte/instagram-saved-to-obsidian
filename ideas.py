@@ -685,26 +685,10 @@ def ha_state(ent):
         return None
 
 
-def in_window(t, start, end):
-    """start/end "HH:MM[:SS]"; a window across midnight (22:00-02:00) works too."""
-    s, e = dt.time.fromisoformat(start), dt.time.fromisoformat(end)
-    return s <= t < e if s <= e else (t >= s or t < e)
-
-
-assert in_window(dt.time(4), "04:00:00", "06:00") and not in_window(dt.time(6), "04:00", "06:00") and in_window(dt.time(1), "22:00", "02:00")
-
-
-def note_model(now=None):
-    """HA «Insta Ideas: modelo», read for every post. A 9B runs only inside the HA 9B window; outside it the shared 4B."""
-    m = ha_state(CFG.get("model_entity")) or OLLAMA_MODEL
-    if "9b" not in m.lower():
-        return m
-    try:
-        ok = in_window((now or dt.datetime.now()).time(), ha_state(CFG.get("big_from_entity")) or "04:00:00",
-                       ha_state(CFG.get("big_to_entity")) or "06:00:00")
-    except ValueError:
-        ok = False
-    return m if ok else SHARED_4B
+def note_model():
+    """HA «Insta Ideas: modelo», read for every post. Whatever is selected is used, all day: a bigger model
+    is never swapped for the 4B (the post waits for the next scan instead)."""
+    return ha_state(CFG.get("model_entity")) or OLLAMA_MODEL
 
 
 def ollama_ps():
@@ -728,7 +712,7 @@ def in_vram(model):
 
 def gpu_ready(model, ctx):
     """Before every call to a model other than the shared 4B: unload the 4B and wait until it is gone (still there
-    after 30 s = another app is using it), then load the model and check it is fully in VRAM. False = use the 4B."""
+    after 30 s = another app is using it), then load the model and check it is fully in VRAM."""
     try:
         unload(SHARED_4B)
         for _ in range(15):
@@ -736,14 +720,14 @@ def gpu_ready(model, ctx):
                 break
             time.sleep(2)
         else:
-            log(f"{SHARED_4B} is busy (another app): this post uses it instead of {model}")
+            log(f"{SHARED_4B} is busy (another app): {model} can't load now")
             return False
         requests.post(f"{OLLAMA}/api/generate", json={"model": model, "options": {"num_ctx": ctx}}, timeout=600).raise_for_status()
         if in_vram(model):
             return True
     except Exception as e:
         log(f"{model} GPU check error:", type(e).__name__, e)
-    log(f"{model} doesn't fit fully in VRAM: this post uses {SHARED_4B}")
+    log(f"{model} doesn't fit fully in VRAM")
     unload(model)
     return False
 
@@ -791,7 +775,7 @@ def wait_nine_free():
         if not st.get("lock") or st.get("by") == "insta-ideas":
             return
         if i == 0:
-            log(f"9B mode held by {st.get('by')}: waiting before using {SHARED_4B}")
+            log(f"9B mode held by {st.get('by')}: waiting")
             progress(f"En espera: el 9B está trabajando ({st.get('by')})")
         time.sleep(30)
 
@@ -799,15 +783,16 @@ def wait_nine_free():
 def ask_ollama(prompt, images, model=None):
     model = model or note_model()
     ctx = int(CFG.get("big_num_ctx", 4096))
-    if model != SHARED_4B and NINE and not _nine[0]:
-        _nine[0] = nine(True)
-        if not _nine[0]:
-            log(f"9B mode unavailable: this post uses {SHARED_4B}")
-            model = SHARED_4B
-    if model != SHARED_4B and not gpu_ready(model, ctx):
-        model = SHARED_4B
-    if model == SHARED_4B:
-        nine_end()  # window over, selector changed or the model didn't fit: give the GPU back first
+    if model != SHARED_4B:  # the selected model or nothing: a post that can't get it fails and is retried next scan
+        if NINE and not _nine[0]:
+            wait_nine_free()
+            _nine[0] = nine(True)
+            if not _nine[0]:
+                raise RuntimeError(f"9B mode unavailable: {model} is selected, the post waits for the next scan")
+        if not gpu_ready(model, ctx):
+            raise RuntimeError(f"{model} doesn't fit fully in VRAM now: the post waits for the next scan")
+    else:
+        nine_end()  # selector changed back to the 4B: give the GPU back first
         wait_nine_free()
     log("Ollama model:", model)
     body = {"model": model, "prompt": prompt, "stream": False, "think": False, "format": "json"}
@@ -820,9 +805,8 @@ def ask_ollama(prompt, images, model=None):
         body.pop("images"); r = requests.post(f"{OLLAMA}/api/generate", json=body, timeout=900)
     r.raise_for_status()
     if model != SHARED_4B and not in_vram(model):  # something squeezed it onto the CPU during the call: redo on the 4B
-        log(f"{model} spilled to the CPU during the call: redoing this post with {SHARED_4B}")
         unload(model)
-        return ask_ollama(prompt, images, SHARED_4B)
+        raise RuntimeError(f"{model} spilled to the CPU during the call: the post waits for the next scan")
     return parse_json(r.json()["response"])
 
 
