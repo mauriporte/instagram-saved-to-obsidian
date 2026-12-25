@@ -982,6 +982,48 @@ def save_pictures(code, imgs, n=4):
     return out
 
 
+SOCIAL = re.compile(r"https?://(www\.)?(instagram|threads)\.(com|net)/", re.I)
+TRACKING = re.compile(r"^(utm_\w+|fbclid|gclid|igsh|igshid|si|ref|ref_src)=", re.I)
+
+
+def link_key(u):
+    """Project link as a duplicate key, or None: social posts and links without a path never count (GitHub/HF need owner/repo)."""
+    u = (u or "").strip().split("#")[0]
+    m = re.match(r"https?://(?:www\.)?([^/?]+)(/[^?]*)?(?:\?(.*))?$", u, re.I)
+    if not m or SOCIAL.match(u):
+        return None
+    host, path = m.group(1).lower(), re.sub(r"(\.git)?/*$", "", m.group(2) or "").lower()
+    query = "&".join(q for q in (m.group(3) or "").split("&") if q and not TRACKING.match(q))
+    parts = [x for x in path.split("/") if x]
+    if not parts or host in ("github.com", "huggingface.co") and len(parts) < 2:
+        return None
+    return host + path + ("?" + query if query else "")
+
+
+def same_link_notes(folder, url, post_url):
+    """Older idea notes whose project link is the same as `url`, saved from other posts."""
+    k, found = link_key(url), []
+    for root, _, files in os.walk(folder) if k else ():
+        for f in files:
+            if f.endswith(".md"):
+                path = os.path.join(root, f)
+                old = open(path, encoding="utf-8", errors="replace").read(4000)
+                m = re.search(r'^url: "(.*)"$', old, re.M)
+                if m and link_key(m.group(1)) == k and post_url not in old:
+                    found.append(path)
+    return found
+
+
+def add_line(path, line):
+    """Adds a line above the note's 'Volver a' footer, once."""
+    text = open(path, encoding="utf-8", errors="replace").read()
+    if line in text:
+        return
+    cut = text.rfind("\n---\nVolver a")
+    text = text[:cut] + "\n" + line + "\n" + text[cut:] if cut != -1 else text + "\n" + line + "\n"
+    open(path, "w", encoding="utf-8").write(text)
+
+
 def write_note(mode, collection, d, post_url, brain, when, pics=(), job="insta-ideas"):
     concert = CONCERTS.get(collection)
     if concert:  # the concert's date and place come from config.json, Claude's guess only fills a gap
@@ -1014,7 +1056,12 @@ def write_note(mode, collection, d, post_url, brain, when, pics=(), job="insta-i
     path, i = os.path.join(folder, name), 2
     while os.path.exists(path) and post_url not in open(path, encoding="utf-8").read():  # never overwrite another post's note
         path = os.path.join(folder, f"{name[:-3]} ({i}).md"); i += 1
+    dups = same_link_notes(os.path.join(BASE, MODES[mode]["folder"]), d.get("url"), post_url) if mode == "idea" else []
     open(path, "w", encoding="utf-8").write(text)
+    for dup in dups:  # same project saved from another post: both notes stay, linked to each other (a list post shares its first link)
+        add_line(path, f"- **Posible duplicado:** [[{os.path.basename(dup)[:-3]}]]")
+        add_line(dup, f"- **Posible duplicado:** [[{os.path.basename(path)[:-3]}]]")
+        log("possible duplicate:", os.path.basename(path), "<->", os.path.basename(dup))
     try:
         learn.record(job, path, post_url)
     except Exception as e:
