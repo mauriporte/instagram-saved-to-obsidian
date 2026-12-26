@@ -164,6 +164,7 @@ def handle(url, st, text=""):
         log("[links] FAILED", url, traceback.format_exc().splitlines()[-1]); return None
     finally:
         ideas._whisper = None  # the watcher runs all day: do not keep Whisper's VRAM between links
+        ideas.nine_end()  # nor 9B mode: hand the GPU back (Whisper/Piper return) after every link, not after the 2 h auto-clear
     st["done"].append(url); save_state(st)
     if d:
         ideas.notify_item(mode, d, nid)
